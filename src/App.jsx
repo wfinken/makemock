@@ -1,152 +1,227 @@
-import React, { useState, useRef, useEffect } from 'react';
-import ModelViewer from './components/ModelViewer';
-import ConfigPanel from './components/ConfigPanel';
-import './App.css';
+import { useEffect, useRef, useState } from 'react';
+import { Stage } from './stage/stage.js';
+import { DEFAULTS } from './stage/settings.js';
+import { composeScreen, SAMPLES } from './lib/screen.js';
+import { loadSettings, saveSettings } from './lib/settings-store.js';
+import { download, exportImage, exportVideo } from './lib/export.js';
+import { createEmbed } from './lib/embed.js';
+import { inkOn } from './lib/color.js';
+import EmbedDialog from './components/EmbedDialog.jsx';
+import ExportPanel from './components/ExportPanel.jsx';
+import Inspector from './components/Inspector.jsx';
+import ViewDock from './components/ViewDock.jsx';
 
-function App() {
-  const viewerRef = useRef();
+const ARROWS = { ArrowLeft: [-0.1, 0], ArrowRight: [0.1, 0], ArrowUp: [0, -0.1], ArrowDown: [0, 0.1] };
 
-  // Track window size to trigger re-render on resize
-  const [windowSize, setWindowSize] = useState({ width: window.innerWidth, height: window.innerHeight });
+export default function App() {
+    const [settings, setSettings] = useState(loadSettings);
+    const [image, setImage] = useState(SAMPLES[0]);
+    const [tab, setTab] = useState('screen');
+    const [busy, setBusy] = useState(null);
+    const [progress, setProgress] = useState(0);
+    const [embed, setEmbed] = useState(null);
+    const [message, setMessage] = useState(null);
+    const [dropping, setDropping] = useState(false);
+    const [unsupported, setUnsupported] = useState(false);
+    const host = useRef(null);
+    const stage = useRef(null);
+    const screen = useRef(null);
+    const recording = useRef(null);
+    const initial = useRef(settings);
 
-  useEffect(() => {
-    const handleResize = () => {
-      setWindowSize({ width: window.innerWidth, height: window.innerHeight });
+    const set = (patch) => setSettings((current) => ({ ...current, ...patch }));
+
+    useEffect(() => {
+        try {
+            stage.current = new Stage(host.current, initial.current, { zoom: true });
+        } catch (error) {
+            console.error(error);
+            queueMicrotask(() => setUnsupported(true));
+            return;
+        }
+        return () => {
+            stage.current.dispose();
+            stage.current = null;
+        };
+    }, []);
+
+    useEffect(() => {
+        stage.current?.update(settings);
+        saveSettings(settings);
+    }, [settings]);
+
+    useEffect(() => {
+        let current = true;
+        composeScreen(image.url, settings.screenFit)
+            .then((canvas) => {
+                if (!current) return;
+                screen.current = canvas;
+                stage.current?.setScreen(canvas);
+            })
+            .catch(() => {
+                if (!current) return;
+                setMessage("That image couldn't be read. Try a PNG or JPEG.");
+                setImage(SAMPLES[0]);
+            });
+        return () => {
+            current = false;
+        };
+    }, [image, settings.screenFit]);
+
+    // Uploaded images live behind object URLs until they are replaced.
+    useEffect(() => () => {
+        if (image.url.startsWith('blob:')) URL.revokeObjectURL(image.url);
+    }, [image]);
+
+    const pickFile = (file) => {
+        if (!file) return;
+        if (!file.type.startsWith('image/')) {
+            setMessage('Choose an image file, such as a PNG or JPEG.');
+            return;
+        }
+        setImage({ id: 'upload', label: file.name, url: URL.createObjectURL(file) });
     };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
 
-  const [config, setConfig] = useState({
-    color: '#343434',
-    textureUrl: null,
-    movementType: 'static', // 'static', 'autoRotate', 'bounceWiggle'
-    rotationSpeed: 0.5,
-    bounceSpeed: 1.5,
-    bounceHeight: 1.5,
-    wiggleSpeed: 1.0,
-    wiggleIntensity: 1.0,
-    userInteraction: true,
-    cameraPosition: null, // { position: [x,y,z], target: [x,y,z] }
-    backgroundType: 'solid', // 'transparent', 'solid', 'gradient'
-    backgroundColor: '#e5e7eb',
-    backgroundGradientStart: '#ffffff',
-    backgroundGradientEnd: '#e5e7eb',
-    backgroundGradientAngle: 45,
-    aspectRatio: 'native', // 'native', '9:16', '16:9', '4:3', '1:1'
-    lightingPreset: 'city',
-    screenRoughness: 0.2, // 0-1
-    screenEmissive: 0.0, // 0-2 (intensity)
-    dofEnabled: false,
-    dofFocusDistance: 0,
-    dofBokehScale: 2,
-    shadowOpacity: 0.6,
-  });
+    useEffect(() => {
+        const paste = (event) => {
+            const file = [...event.clipboardData.files].find((item) => item.type.startsWith('image/'));
+            if (file) pickFile(file);
+        };
+        window.addEventListener('paste', paste);
+        return () => window.removeEventListener('paste', paste);
+    }, []);
 
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordingTime, setRecordingTime] = useState(0);
+    useEffect(() => {
+        if (!message) return;
+        const timer = setTimeout(() => setMessage(null), 5000);
+        return () => clearTimeout(timer);
+    }, [message]);
 
-  // Clear interval ref to clean up if component unmounts (though unlikely for App)
-  const timerRef = useRef(null);
+    const run = async (kind, work) => {
+        if (!stage.current || busy) return;
+        setBusy(kind);
+        try {
+            await work(stage.current);
+        } catch (error) {
+            console.error(error);
+            setMessage(error.message || 'The export failed. Try a smaller size.');
+        } finally {
+            setBusy(null);
+        }
+    };
 
-  const handleExportImage = () => {
-    if (viewerRef.current) {
-      viewerRef.current.takeScreenshot();
-    }
-  };
+    const saveImage = (options) =>
+        run('image', (target) => exportImage(target, { ...options, aspectRatio: settings.aspectRatio }));
 
-  const handleRecordVideo = (duration) => {
-    if (viewerRef.current) {
-      // Start actual recording
-      viewerRef.current.recordVideo(duration);
-
-      // Start UI countdown
-      setIsRecording(true);
-      setRecordingTime(Math.ceil(duration / 1000));
-
-      // Clear any existing timer
-      if (timerRef.current) clearInterval(timerRef.current);
-
-      timerRef.current = setInterval(() => {
-        setRecordingTime((prev) => {
-          if (prev <= 1) {
-            clearInterval(timerRef.current);
-            setIsRecording(false);
-            return 0;
-          }
-          return prev - 1;
+    const saveVideo = (seconds) =>
+        run('video', async (target) => {
+            recording.current = new AbortController();
+            setProgress(0);
+            await exportVideo(target, {
+                seconds,
+                aspectRatio: settings.aspectRatio,
+                transparent: settings.backgroundType === 'transparent',
+                onProgress: setProgress,
+                signal: recording.current.signal,
+            });
         });
-      }, 1000);
-    }
-  };
 
-  const handleResetModel = () => {
-    if (viewerRef.current) {
-      viewerRef.current.resetModel();
-    }
-  };
+    const [w, h] = settings.aspectRatio.split(':').map(Number);
 
-  return (
-    <div className="App" style={{
-      display: 'flex',
-      flexDirection: 'row',
-      position: 'relative',
-      width: '100vw',
-      height: '100vh',
-      overflow: 'hidden',
-    }}>
-      <ConfigPanel
-        config={config}
-        setConfig={setConfig}
-        onExportImage={handleExportImage}
-        onRecordVideo={handleRecordVideo}
-        onResetModel={handleResetModel}
-      />
-      <ModelViewer config={config} setConfig={setConfig} ref={viewerRef} />
+    return (
+        <div
+            className="app"
+            style={{ '--accent': settings.color, '--on-accent': inkOn(settings.color) }}
+            onDragOver={(event) => {
+                event.preventDefault();
+                setDropping(true);
+            }}
+            onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) setDropping(false);
+            }}
+            onDrop={(event) => {
+                event.preventDefault();
+                setDropping(false);
+                pickFile(event.dataTransfer.files[0]);
+            }}
+        >
+            <main className="workspace">
+                <div className="frame-area" data-fitted={settings.aspectRatio !== 'native'}>
+                    <div
+                        ref={host}
+                        className="frame"
+                        style={h ? { '--ratio': w / h } : undefined}
+                        tabIndex={0}
+                        role="application"
+                        aria-label="Phone preview. Use the arrow keys to rotate."
+                        onKeyDown={(event) => {
+                            const turn = ARROWS[event.key];
+                            if (!turn) return;
+                            event.preventDefault();
+                            stage.current?.turnBy(...turn);
+                        }}
+                    />
+                    {unsupported && <p className="unsupported">MakeMock needs WebGL 2, which is turned off or missing in this browser.</p>}
+                </div>
+                <h1 className="wordmark">
+                    <svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+                        <rect width="28" height="28" rx="7" fill="var(--accent)" />
+                        <g fill="none" stroke="var(--on-accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <rect x="8" y="4.5" width="12" height="19" rx="3" />
+                            <path d="m12.500 11.5-2 2.5 2 2.500M15.500 11.500l2 2.5-2 2.5" strokeWidth="1.6" />
+                        </g>
+                    </svg>
+                    MakeMock
+                </h1>
+                <ViewDock
+                    onView={(view) => stage.current?.goTo(view)}
+                    onZoom={(factor) => stage.current?.zoomBy(factor)}
+                    onSaveView={() => {
+                        if (!stage.current) return;
+                        set({ home: stage.current.getPose() });
+                        setMessage('Saved as the default view.');
+                    }}
+                    onResetView={() => stage.current?.goTo(settings.home)}
+                />
+                <p className="toast" role="status" data-visible={!!message}>
+                    {message}
+                </p>
+                {dropping && <div className="drop">Drop your screenshot</div>}
+            </main>
 
-      {/* Recording Indicator */}
-      {isRecording && (
-        <div style={{
-          position: 'absolute',
-          top: 24,
-          right: 24,
-          background: 'rgba(255, 59, 48, 0.9)',
-          color: 'white',
-          padding: '8px 16px',
-          borderRadius: '24px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          fontFamily: 'system-ui, sans-serif',
-          fontWeight: 600,
-          boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-          zIndex: 100,
-          animation: 'fadeIn 0.2s ease-out'
-        }}>
-          <div style={{
-            width: '10px',
-            height: '10px',
-            borderRadius: '50%',
-            backgroundColor: 'white',
-            animation: 'pulse 1s infinite'
-          }} />
-          <span>REC</span>
-          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{recordingTime}s</span>
-          <style>{`
-            @keyframes pulse {
-              0% { opacity: 1; transform: scale(1); }
-              50% { opacity: 0.5; transform: scale(0.85); }
-              100% { opacity: 1; transform: scale(1); }
-            }
-            @keyframes fadeIn {
-              from { opacity: 0; transform: translateY(-10px); }
-              to { opacity: 1; transform: translateY(0); }
-            }
-          `}</style>
+            <Inspector
+                settings={settings}
+                set={set}
+                image={image}
+                onImage={setImage}
+                onPickFile={pickFile}
+                tab={tab}
+                onTab={setTab}
+                onResetAll={() => {
+                    setSettings(DEFAULTS);
+                    stage.current?.goTo(DEFAULTS.home);
+                }}
+            >
+                <ExportPanel
+                    busy={busy}
+                    progress={progress}
+                    canRecord={settings.movementType !== 'static'}
+                    onImage={saveImage}
+                    onVideo={saveVideo}
+                    onCancel={() => recording.current?.abort()}
+                    onEmbed={() => {
+                        if (screen.current) setEmbed(createEmbed(settings, screen.current.toDataURL('image/jpeg', 0.88)));
+                    }}
+                />
+            </Inspector>
+
+            {embed && (
+                <EmbedDialog
+                    code={embed}
+                    onClose={() => setEmbed(null)}
+                    onDownload={() => download(new Blob([embed], { type: 'text/html' }), 'makemock.html')}
+                />
+            )}
         </div>
-      )}
-    </div>
-  );
+    );
 }
-
-export default App;
