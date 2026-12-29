@@ -1,79 +1,49 @@
 # MakeMock
 
-**MakeMock** is a highly customizable 3D mockup generator for the iPhone 17 Pro Max. Built with React and Three.js (via React Three Fiber), it allows users to showcase their app designs on a realistic 3D model with extensive control over appearance and animation.
+Put a screenshot on a 3D iPhone 17 Pro Max, light it, animate it, and export an image, a looping video or a self-contained embed. Runs entirely in the browser; images never leave your machine.
 
-## Features
+**[makemock.williamfinken.com](https://makemock.williamfinken.com)**
 
-- **Realistic 3D Model**: Accurate rendering of the iPhone 17 Pro Max geometry.
-- **Customizable Appearance**:
-  - **Body Color**: Change the phone's casing color to match any aesthetic.
-  - **Screen Texture**: Upload a URL to display your own app screenshots or designs on the screen.
-- **Dynamic Animations**:
-  - **Static**: Typical product shot view.
-  - **Auto-Rotate**: Smooth 360-degree rotation.
-  - **Bounce & Wiggle**: Lively, floating animation ideal for capturing attention.
-- **Fine-Tuned Controls**:
-  - Adjust rotation speed.
-  - Customize bounce height and speed.
-  - Control wiggle intensity and speed.
-- **Camera Control**:
-  - **Orbit Controls**: Interactively rotate, zoom, and pan around the model.
-  - **Camera Lock**: Feature to capture and lock specific camera angles.
-- **Environment**: Adjust background transparency for easy integration into other designs.
+![Two phones rendered in MakeMock](public/og.jpg)
 
-## Getting Started
+## What it does
 
-### Prerequisites
+- **Screen**: choose, drop or paste an image. Fill, fit or stretch it, and set brightness, reflections and matte glass. Screen pixels are drawn unlit, so colours match the source.
+- **Body**: seven finishes or any custom colour.
+- **Scene**: gradient, solid or transparent background, five light setups with adjustable direction and strength, a soft shadow, lens perspective and frame ratio.
+- **Motion**: spin, float or follow the pointer. Drag to rotate, scroll or pinch to zoom, arrow keys when the preview is focused.
+- **Export**
+  - PNG up to 3840 px, with transparency and an optional trim to the phone
+  - Video loops at 1920 px and 60 fps, rendered frame by frame so the last frame meets the first. MP4, or WebM when the background is transparent or MP4 can't be encoded
+  - One HTML file that renders the same phone, lighting and motion anywhere
 
-- Node.js (version 18+ recommended)
-- npm or yarn
+## Development
 
-### Installation
-
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/your-username/makemock.git
-   cd makemock
-   ```
-
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-### Running the Development Server
-
-Start the local development server:
+Needs Node.js 20.19 or newer.
 
 ```bash
-npm run dev
-```
-
-Open your browser and navigate to the URL shown in the terminal (usually `http://localhost:5173`).
-
-### Building for Production
-
-To build the application for deployment:
-
-```bash
+npm install
+npm run dev      # http://localhost:5173
+npm run lint
 npm run build
+npx wrangler deploy   # Cloudflare Workers, after a build
 ```
 
-## Tech Stack
+## How it fits together
 
-- **[React](https://react.dev/)**: UI Library.
-- **[Vite](https://vitejs.dev/)**: Build tool and development server.
-- **[React Three Fiber](https://docs.pmnd.rs/react-three-fiber)**: React renderer for Three.js.
-- **[React Three Drei](https://github.com/pmndrs/drei)**: Useful helpers for React Three Fiber.
-- **[Three.js](https://threejs.org/)**: JavaScript 3D library.
+`src/stage` is plain three.js with no framework or asset files. The editor imports it, and the embed exporter inlines the same source files, so an embed always matches the editor. Keep these files importing only `three` and each other, one import per line.
 
-## Project Structure
+| Path | Role |
+| --- | --- |
+| `src/stage/phone.js` | The phone, built procedurally in millimetres |
+| `src/stage/lighting.js` | Light setups, baked to environment maps at runtime |
+| `src/stage/shadow.js` | Blurred wall shadow |
+| `src/stage/motion.js` | Motion as a pure function of time |
+| `src/stage/stage.js` | Scene, camera, dragging and the render loop |
+| `src/stage/settings.js` | Default settings and view presets |
+| `src/lib` | Image, video and embed export, screen composition, saved settings |
+| `src/components` | The React interface |
 
-- `src/components/ModelViewer.jsx`: The core component rendering the 3D scene and handling animations.
-- `src/components/ConfigPanel.jsx`: UI for user controls (colors, textures, sliders).
-- `src/model.js`: Definition of the 3D model geometry.
-- `src/App.jsx`: Main application wrapper managing state.
+Built with React, three.js, Vite and [Mediabunny](https://mediabunny.dev).
 
-## License
-
-[MIT](LICENSE)
+Not affiliated with Apple. iPhone is a trademark of Apple Inc.
